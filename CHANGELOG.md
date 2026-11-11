@@ -3,6 +3,36 @@
 本项目所有对 Trae 主程序（`main.js` / `floatingButton.html`）的修改均为**补丁式**修改：
 Trae 升级会还原官方文件，重新运行安装器（完整或轻量均可）即可一键恢复全部补丁。
 
+## [v2.1.1] - 2026-11-11
+
+### 适配 Trae 3.4.17 + 修复状态误判与安装器伪报错
+
+- **验证 Trae 3.4.17 可用**：悬浮窗 HTML 已迁至
+  `resources\app\out\vs\platform\iCubeFloatingChat\electron-main\media\floatingButton.html`，
+  安装器此前已使用该路径；`main.js` 的尺寸表 / 拖拽锚点、轮询脚本标记、
+  `renderer.js` 禁用补丁均在原位，尺寸与浮窗交互不受影响。
+- **Notification 新增 `notification_type` 适配**。3.4.17 会在任务完成时发
+  `idle_prompt`（"Agent has completed the task"）——旧逻辑一律映射为 `notification`，
+ 而 notification 态刻意常驻不过期，宠物会卡在举手的通知图里。现在：
+  `idle_prompt → idle`，`permission_prompt` / `ask_user_question` 仍为 `notification`。
+- **PostToolUse 失败不再被吞**。3.4.17 的 `tool_response` 会带
+  `status:"failed"` / `is_error` / `success:false` 等结构化失败信息，旧逻辑一律
+  `thinking`，工具报错在宠物上永远看不到 error 表情。新增 `toolFailed()` 只读结构化
+  字段（不看工具输出正文，避免日志里出现 "error" 字样误判）→ 失败映射 `error`。
+- **去掉 27315 死端口推送**。原生悬浮窗模式不存在独立版桥，每次 Hook 都会写一行
+  `ECONNREFUSED 127.0.0.1:27315`，日志无限增长（实测 2.7MB）。现只落盘
+  `hook-state.json`；同时加 256KB 日志轮转（`hook-debug.log.1`），并移除状态推送后的
+  3s 拖尾定时器（Hook 进程立即退出）。
+- **安装器"一直报错但能正常用"根因修复**。Trae 运行中执行
+  `cli.js --install-extension --force` 必然失败：CLI 需在扩展目录内 rename，目录被
+  占用 → 重试 1112 次 → `EPERM` → exit 1，随后安装器打印
+  `[警告] 已回退为目录拷贝方式…` 并继续（所以"报错但能用"）。现在扩展已安装且已注册时
+  **跳过 CLI 重装，原地刷新扩展文件**；CLI 超时 90s → 45s；全部相关文案由
+  `[警告]` 降级为 `[提示]`，并说明"Trae 运行时扩展目录被占用是常见原因"。
+- **安装器新增持久日志**：同步写 `%LOCALAPPDATA%\ClawdPet-v2\install.log`
+  （超 1MB 滚动为 `install.old.log`），窗口关闭后仍可事后排查；日志每行带时间戳。
+- 版本号统一升至 2.1.1（安装器 / 构建脚本 / 发布脚本 / 文档）。
+
 ## [v2.1.0] - 2026-10-26
 
 ### 适配 Trae 3.4.7（官方 TRAE Bao 正式上线）

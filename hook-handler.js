@@ -1,9 +1,8 @@
 // hook-handler.js — Trae Hook 事件 → 桌面宠物状态桥接
-// 用 net.Socket 直接发 HTTP（快速、不阻塞 Agent），不输出 stdout
-// v2.1: 原生悬浮窗的状态服务器由 trae-pet-bridge 扩展内置（27416），
-// hook-handler 只负责落盘状态（writeLastPush）+ 推送独立版宠物（27315 桥），
-// 不再通过 WMI 拉起任何进程（沙箱/Job 环境下不稳定且会误启 Trae.exe 窗口）。
-const net = require('net');
+// 不输出 stdout，避免污染 Hook 协议
+// v2.1.1: 原生悬浮窗的状态服务器由 trae-pet-bridge 扩展内置（27416），
+// hook-handler 只负责落盘状态（writeLastPush），不再向已废弃的 27315 端口推送
+// （原生模式下桥不存在，每次推送只会写一行 ECONNREFUSED，日志无限增长）。
 const fs = require('fs');
 const path = require('path');
 
@@ -12,8 +11,15 @@ const LOG_FILE = path.join(__dirname, 'hook-debug.log');
 // 原生悬浮窗模式：扩展内置服务器每次请求实时读取此文件）
 const STATE_FILE = path.join(__dirname, 'hook-state.json');
 
+// 日志超过 256KB 就滚动一次（hook-debug.log.1），避免长期运行时无限增长
 function log(msg) {
   const line = `[${new Date().toISOString()}] ${msg}\n`;
+  try {
+    if (fs.statSync(LOG_FILE).size > 256 * 1024) {
+      try { fs.unlinkSync(LOG_FILE + '.1'); } catch {}
+      fs.renameSync(LOG_FILE, LOG_FILE + '.1');
+    }
+  } catch {}
   try { fs.appendFileSync(LOG_FILE, line); } catch {}
 }
 
@@ -68,25 +74,23 @@ function detectQuestion(data) {
     || /(?:请确认|请选择|是否需要|需要我|告诉我)/.test(tail.slice(-120));
 }
 
+// Trae 3.4.17 的 PostToolUse 会带 tool_response.status:"failed" 等结构化失败信息，
+// 之前一律映射成 thinking，工具失败在宠物上永远看不到 error。
+// 只查结构化字段（不看工具输出正文），避免工具日志里出现 "error" 字样就误判。
+function toolFailed(data) {
+  const r = data.tool_response || data.toolResponse;
+  if (!r || typeof r !== 'object') return false;
+  if (r.is_error === true || r.isError === true || r.success === false) return true;
+  const status = typeof r.status === 'string' ? r.status.toLowerCase() : '';
+  if (/fail|error|timeout|timed.?out/.test(status)) return true;
+  if (r.error || r.error_message || r.errorMessage) return true;
+  return false;
+}
+
 function pushState(state) {
-  // 1) 落盘（原生悬浮窗：扩展内置服务器实时读取；独立版：hook-state 机制）
+  // 落盘即可：原生悬浮窗的扩展内置服务器（27416）每次请求实时读取此文件
   writeLastPush(state);
-  // 2) 推送独立版宠物（27315 桥，原生模式下桥不在 → 静默失败即可）
-  const body = JSON.stringify({ state });
-  const client = new net.Socket();
-  client.connect(27315, '127.0.0.1', () => {
-    client.write(
-      `POST /state HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`
-    );
-    log(`HTTP 已发送: ${state}`);
-    client.destroy();
-    process.exit(0);
-  });
-  client.on('error', (e) => {
-    log(`HTTP 错误: ${e.message}`);
-    process.exit(0);
-  });
-  setTimeout(() => { log('HTTP 超时'); process.exit(0); }, 2000);
+  process.exit(0);
 }
 
 let input = '';
@@ -121,7 +125,7 @@ process.stdin.on('end', () => {
     switch (event) {
       case 'UserPromptSubmit': state = 'thinking'; break;
       case 'PreToolUse':       state = 'editing'; break;
-      case 'PostToolUse':      state = 'thinking'; break;
+      case 'PostToolUse':      state = toolFailed(data) ? 'error' : 'thinking'; break;
       case 'Notification': {
         // Stop 判定为 error 后约 300ms，Trae 会紧接着弹「任务已中断」系统通知，
         // 其 payload 不含错误关键词，会把宠物刚展示的 error 覆盖成 notification。
@@ -131,7 +135,17 @@ process.stdin.on('end', () => {
           log('error 后 15s 内的 Notification，忽略（避免覆盖错误状态）');
           process.exit(0);
         }
-        state = detectError(data, stopReason) ? 'error' : 'notification';
+        // Trae 3.4.17 的 Notification 带 notification_type：
+        //   idle_prompt       任务已完成 → 应该回 idle（原先误映射为 notification，
+        //                     而 notification 在轮询脚本里常驻，宠物会一直停在通知图）
+        //   permission_prompt / ask_user_question 等 仍需用户处理 → notification（等待态）
+        const ntype = data.notification_type || data.notificationType || '';
+        if (ntype === 'idle_prompt') {
+          state = 'idle';
+          log('Notification idle_prompt（任务已完成）→ idle');
+        } else {
+          state = detectError(data, stopReason) ? 'error' : 'notification';
+        }
         break;
       }
       case 'Stop':

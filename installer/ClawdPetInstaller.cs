@@ -1,4 +1,4 @@
-// ClawdPetInstaller.cs — Remielle 桌宠 v2.1.0 安装器（WinForms，csc 编译，零依赖）
+// ClawdPetInstaller.cs — Remielle 桌宠 v2.1.1 安装器（WinForms，csc 编译，零依赖）
 //
 // 功能：
 //   完整安装：原生六态（Trae Hooks 驱动）+ 官方四态可切换 + 扩展 + hooks.json
@@ -14,7 +14,11 @@
 //
 // 皮肤素材 / 官方原始素材 / 扩展 / hook-handler / 轮询脚本全部嵌入 EXE 资源，
 // 单文件分发，无需携带项目目录。
-// 网络端口参考：27315（独立版宠物桥）、27416（原生悬浮窗状态服务器，由扩展内置）。
+// 网络端口参考：27315（独立版宠物桥，v2.1.1 起 hook-handler 不再推送）、
+//               27416（原生悬浮窗状态服务器，由扩展内置）。
+//
+// v2.1.1：扩展已安装时跳过 CLI 重装（Trae 运行中重装必然 EPERM 报错）；
+//         日志同步写 install.log，便于事后排查。
 //
 // 构建见 build-installer.ps1（csc /resource 嵌入）。
 using System;
@@ -61,6 +65,46 @@ namespace ClawdPetInstaller
             using (var id = WindowsIdentity.GetCurrent())
                 return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
         }
+
+        // ---------- 持久化安装日志 ----------
+        // 日志原先只显示在窗口文本框里，窗口一关就无从回看。现在同步落盘到
+        // %LOCALAPPDATA%\ClawdPet-v2\install.log，超过 1MB 自动滚动为 install.old.log。
+        static readonly object LogFileLock = new object();
+
+        public static string InstallLogPath()
+        {
+            return Path.Combine(Installer.RuntimeDir(), "install.log");
+        }
+
+        public static void StartInstallLog(string title)
+        {
+            try
+            {
+                string file = InstallLogPath();
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                if (File.Exists(file) && new FileInfo(file).Length > 1024 * 1024)
+                {
+                    string old = Path.Combine(Path.GetDirectoryName(file), "install.old.log");
+                    try { if (File.Exists(old)) File.Delete(old); } catch { }
+                    try { File.Move(file, old); } catch { }
+                }
+                AppendInstallLog("");
+                AppendInstallLog("===== " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + title + " =====");
+            }
+            catch { }
+        }
+
+        public static void AppendInstallLog(string line)
+        {
+            try
+            {
+                string file = InstallLogPath();
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                lock (LogFileLock)
+                    File.AppendAllText(file, line + "\r\n", new UTF8Encoding(false));
+            }
+            catch { }
+        }
     }
 
     // ============================ UI ============================
@@ -75,7 +119,7 @@ namespace ClawdPetInstaller
 
         public MainForm()
         {
-            Text = "ClawdPet v2.1.0 安装器（Remielle × Trae）";
+            Text = "ClawdPet v2.1.1 安装器（Remielle × Trae）";
             Font = new Font("Microsoft YaHei UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(620, 460);
@@ -144,9 +188,11 @@ namespace ClawdPetInstaller
 
         public void Log(string line)
         {
+            string stamped = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + line;
+            Program.AppendInstallLog(stamped);
             BeginInvoke((Action)(() =>
             {
-                txtLog.AppendText(line + "\r\n");
+                txtLog.AppendText(stamped + "\r\n");
             }));
         }
 
@@ -223,6 +269,7 @@ namespace ClawdPetInstaller
                 Log("[提示] Trae 正在运行，安装后必须完全重启 Trae（不是重载窗口）才能生效。");
             }
 
+            Program.StartInstallLog(full ? "完整安装" : "轻量安装");
             Log(full ? "—— 开始完整安装 ——" : "—— 开始轻量安装 ——");
             Installer.InstallSkin(t, Log, full);                // 素材 + 官方备份 + qF/XF + CSS 尺寸
             Installer.SetButtonIcon(t.BaseDir, Log);              // settings.json: buttonIcon=traebao
@@ -235,6 +282,7 @@ namespace ClawdPetInstaller
                 Installer.ConfigureBridge(runtime, Log);          // settings.json: petPath + autoLaunch=false
             }
             Log("—— 安装完成，重启 Trae 后生效 ——");
+            Log("安装日志：" + Program.InstallLogPath());
 
             // 安装后指引
             BeginInvoke((Action)(() => new GuideForm(full).ShowDialog(this)));
@@ -243,6 +291,7 @@ namespace ClawdPetInstaller
         void UninstallAll()
         {
             var t = Installer.DetectTrae();
+            Program.StartInstallLog("卸载");
             Log("—— 卸载：还原官方状态 ——");
             if (t != null)
             {
@@ -611,7 +660,7 @@ namespace ClawdPetInstaller
         static void DownloadFile(string url, string dst, Action<string> log)
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent = "ClawdPetInstaller/2.1.0";
+            req.UserAgent = "ClawdPetInstaller/2.1.1";
             req.AllowAutoRedirect = true;
             req.Timeout = 30000;
             req.ReadWriteTimeout = 60000;
@@ -747,6 +796,26 @@ namespace ClawdPetInstaller
         {
             string dst = Path.Combine(ExtDir(), "remielle.trae-pet-bridge-2.0.2");
 
+            // 已经装过（注册信息在 + 目录在）就只原地刷新扩展文件，不再走 CLI 重装。
+            // 原因：Trae 运行时会持有扩展目录句柄，CLI 重装必须在目录内做
+            // resource -> *.vsctmp 的 rename，必然 EPERM（实测重试 1112 次后 exit 1），
+            // 安装器再回退目录拷贝——日志里那条“安装错误”就是这种伪失败。
+            if (Directory.Exists(dst) && IsRegisteredInExtensionsJson())
+            {
+                try
+                {
+                    ExtractResource("ext_extension.js", Path.Combine(dst, "extension.js"));
+                    ExtractResource("ext_package.json", Path.Combine(dst, "package.json"));
+                    CleanObsolete(log);
+                    log("[OK] 桥接扩展已安装（版本一致），已原地刷新扩展文件，跳过 CLI 重装");
+                    return;
+                }
+                catch (Exception e)
+                {
+                    log("[提示] 扩展文件刷新失败（已安装的版本仍可用）：" + e.Message);
+                }
+            }
+
             // 首选：VSIX + Trae CLI 官方安装流程。直接往 extensions 目录拷贝的"旁载"方式
             // 已被 Trae CN 封锁：启动扫描时对未注册目录执行 "Marked extension as removed"，
             // 写入 .obsolete 并拒绝加载（状态栏/六态服务器全部不出现）。
@@ -767,7 +836,7 @@ namespace ClawdPetInstaller
             ExtractResource("ext_extension.js", Path.Combine(dst, "extension.js"));
             ExtractResource("ext_package.json", Path.Combine(dst, "package.json"));
             CleanObsolete(log);
-            log("[警告] 已回退为目录拷贝方式。若重启 Trae 后状态栏不显示，请完全退出 Trae 后重跑安装器（走 CLI 注册）。");
+            log("[提示] 已回退为目录拷贝方式（首次安装时建议先退出 Trae 再重跑，走 CLI 注册更稳）。若重启 Trae 后状态栏不显示，请完全退出 Trae 后重跑安装器。");
         }
 
         // ---------- VSIX + CLI 安装 ----------
@@ -786,7 +855,7 @@ namespace ClawdPetInstaller
                 }
                 string vsix = BuildVsix();
                 if (IsTraeRunning())
-                    log("[提示] Trae 正在运行：扩展注册需要在 Trae 完全退出后才能成功，本次 CLI 安装可能失败。");
+                    log("[提示] Trae 正在运行：首次注册扩展需要完全退出 Trae；本次 CLI 注册可能失败，失败会自动回退目录拷贝（重启 Trae 后生效）。");
                 var psi = new ProcessStartInfo(traeExe)
                 {
                     Arguments = "\"" + cliJs + "\" --install-extension \"" + vsix + "\" --force",
@@ -802,29 +871,30 @@ namespace ClawdPetInstaller
                 {
                     string output = p.StandardOutput.ReadToEnd();
                     string err = p.StandardError.ReadToEnd();
-                    if (!p.WaitForExit(90000))
+                    // 45s 足够正常注册；Trae 运行中会卡在 rename 重试上，别让用户干等两分钟
+                    if (!p.WaitForExit(45000))
                     {
                         try { p.Kill(); } catch { }
-                        log("[警告] CLI 安装超时。");
+                        log("[提示] CLI 注册超时（Trae 未完全退出时常见），改用目录拷贝方式。");
                         return false;
                     }
                     if (p.ExitCode != 0)
                     {
                         string tail = (output + err).Trim();
-                        if (tail.Length > 400) tail = tail.Substring(tail.Length - 400);
-                        log("[警告] CLI 安装失败（exit " + p.ExitCode + "）：" + tail);
+                        if (tail.Length > 300) tail = tail.Substring(tail.Length - 300);
+                        log("[提示] CLI 注册未成功（exit " + p.ExitCode + "，Trae 运行时扩展目录被占用是常见原因）：" + tail);
                         return false;
                     }
                 }
                 // 硬校验：extensions.json 真正出现注册条目才算成功
                 if (!IsRegisteredInExtensionsJson())
                 {
-                    log("[警告] CLI 执行完成但未写入注册信息（可能 Trae 正在运行锁定了扩展目录）。");
+                    log("[提示] CLI 执行完成但未写入注册信息（Trae 运行中锁定扩展目录时常见）。");
                     return false;
                 }
                 return true;
             }
-            catch (Exception e) { log("[警告] CLI 安装异常：" + e.Message); return false; }
+            catch (Exception e) { log("[提示] CLI 注册异常：" + e.Message); return false; }
         }
 
         static bool IsRegisteredInExtensionsJson()
