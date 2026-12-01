@@ -1,4 +1,4 @@
-// ClawdPetInstaller.cs — Remielle 桌宠 v2.1.1 安装器（WinForms，csc 编译，零依赖）
+// ClawdPetInstaller.cs — Remielle 桌宠 v2.1.2 安装器（WinForms，csc 编译，零依赖）
 //
 // 功能：
 //   完整安装：原生六态（Trae Hooks 驱动）+ 官方四态可切换 + 扩展 + hooks.json
@@ -19,6 +19,12 @@
 //
 // v2.1.1：扩展已安装时跳过 CLI 重装（Trae 运行中重装必然 EPERM 报错）；
 //         日志同步写 install.log，便于事后排查。
+//
+// v2.1.2：适配 Trae 3.4.28。轮询脚本在 Hook 状态过期（25s 无事件）时改用
+//         idle 动画（default.webp），不再回落官方 default.png 单帧静态图
+//         （表现为"打开 Trae 后宠物卡在一个画面"）；状态名不变但图片被官方
+//         逻辑改回静态图时自动校正。轮询脚本改为整块替换，修复此前"已存在
+//         就跳过"导致修复装不进去的问题。
 //
 // 构建见 build-installer.ps1（csc /resource 嵌入）。
 using System;
@@ -119,7 +125,7 @@ namespace ClawdPetInstaller
 
         public MainForm()
         {
-            Text = "ClawdPet v2.1.1 安装器（Remielle × Trae）";
+            Text = "ClawdPet v2.1.2 安装器（Remielle × Trae）";
             Font = new Font("Microsoft YaHei UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(620, 460);
@@ -660,7 +666,7 @@ namespace ClawdPetInstaller
         static void DownloadFile(string url, string dst, Action<string> log)
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent = "ClawdPetInstaller/2.1.1";
+            req.UserAgent = "ClawdPetInstaller/2.1.2";
             req.AllowAutoRedirect = true;
             req.Timeout = 30000;
             req.ReadWriteTimeout = 60000;
@@ -1356,15 +1362,27 @@ namespace ClawdPetInstaller
             return s;
         }
 
-        // 完整安装时注入轮询脚本（由 build 脚本从 poller.js 嵌入）
+        // 完整安装时注入轮询脚本（由 build 脚本从 poller.html 嵌入）
         public static void InjectPoller(TraeInfo t, Action<string> log)
         {
             if (!File.Exists(t.ButtonHtml)) return;
             string html = File.ReadAllText(t.ButtonHtml);
-            if (html.Contains(PollStart)) { log("[跳过] 轮询脚本已存在。"); return; }
             string poller;
             using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("rt_poller.html"))
                 poller = new StreamReader(s, Encoding.UTF8).ReadToEnd();
+
+            int start = html.IndexOf(PollStart);
+            int end = html.IndexOf(PollEnd);
+            if (start >= 0 && end > start)
+            {
+                // 已注入过：整块替换为最新版本。
+                // 旧版在这里直接 return 跳过，导致轮询脚本的修复永远装不进去。
+                html = html.Substring(0, start) + poller.TrimEnd() + html.Substring(end + PollEnd.Length);
+                File.WriteAllText(t.ButtonHtml, html);
+                log("[OK] 悬浮窗轮询脚本已更新到最新版本。");
+                return;
+            }
+
             html = html.Replace("</body>", poller + "\n</body>");
             File.WriteAllText(t.ButtonHtml, html);
             log("[OK] 悬浮窗已注入 Hooks 六态轮询脚本。");

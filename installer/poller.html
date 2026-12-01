@@ -1,6 +1,6 @@
 <!--CLAWD-PET-POLL-START-->
 <script>
-/* ClawdPet v2.1: Hooks 六态轮询 + 模式开关（安装器注入，勿手改） */
+/* ClawdPet v2.1.2: Hooks 六态轮询 + 模式开关（安装器注入，勿手改） */
 (function () {
   var STATE_URL = 'http://127.0.0.1:27416/state';
   var STALE_MS = 25000;
@@ -14,15 +14,23 @@
     return m ? m[1] : '';
   }
 
+  function isVoiceActive() {
+    return (typeof voiceActive !== 'undefined') && voiceActive === true;
+  }
+
   getTraebaoSrc = function () {
+    // 悬停/拖拽（无任务）优先用官方 hover 素材
     if ((isHovering || isDragging) && runningTasks.length === 0 && currentHoverPath) return currentHoverPath;
-    if (hookState && currentIconName === 'traebao') {
-      var extra = EXTRA[hookState.state];
-      var dir = stateDir();
-      if (extra && dir) return dir + extra;
-      return currentStaticPath; // idle / 未知状态
-    }
-    return origGetTraebaoSrc();
+    if (currentIconName !== 'traebao') return origGetTraebaoSrc();
+    // 语音态 / 有任务时保留官方素材（busy、super-busy、voice 本身都是动画 webp）
+    if (isVoiceActive() || runningTasks.length > 0) return origGetTraebaoSrc();
+    var dir = stateDir();
+    if (!dir) return origGetTraebaoSrc();
+    // v2.1.2：状态过期或未知时也走 idle 动画（default.webp）。
+    // 旧逻辑回落 currentStaticPath（官方 default.png 是单帧静态图），
+    // 只要 25s 内没有 Hook 事件，宠物就会"卡在一个画面"。
+    var extra = (hookState && EXTRA[hookState.state]) || EXTRA.idle;
+    return dir + extra;
   };
 
   var lastState = null;
@@ -33,7 +41,7 @@
         var next = null;
         if (j && j.mode !== 'official' && typeof j.state === 'string' && j.ts) {
           var age = Date.now() - j.ts;
-          // notification（模型提问、等待用户回答）常驻；其余状态 25s 过期回落官方逻辑
+          // notification（模型提问、等待用户回答）常驻；其余状态 25s 过期后按 idle 处理
           if (j.state === 'notification' || age < STALE_MS) next = j;
         }
         hookState = next;
@@ -41,6 +49,15 @@
         if (s !== lastState) {
           lastState = s;
           if (currentIconName === 'traebao') updateTraebaoSrc();
+          return;
+        }
+        // 状态名没变时，若 img 被官方逻辑改回静态图，强制校正回动画（仅在不影响官方态时）
+        if (currentIconName === 'traebao' && !isVoiceActive() && runningTasks.length === 0) {
+          var img = btnContent.querySelector('img');
+          if (img && !img.hidden) {
+            var want = getTraebaoSrc();
+            if (img.getAttribute('src') !== want) updateTraebaoSrc();
+          }
         }
       })
       .catch(function () {
