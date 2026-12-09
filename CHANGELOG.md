@@ -3,6 +3,21 @@
 本项目所有对 Trae 主程序（`main.js` / `floatingButton.html`）的修改均为**补丁式**修改：
 Trae 升级会还原官方文件，重新运行安装器（完整或轻量均可）即可一键恢复全部补丁。
 
+## [v2.1.3] - 2026-12-09
+
+### 适配 Trae 3.4.30：修复"更新后宠物不见了"
+
+- **现象**：Trae 升级到 3.4.30 后，右下角悬浮窗还在（约 140px、可点击），但里面一片空白，
+  Remielle 消失；重跑安装器也无效。
+- **根因**：3.4.30 把渲染进程里的 `runningTasks`（任务数组）改名为 `runningTaskCount`（数字）。
+  注入的轮询脚本在 `getTraebaoSrc()` 中无条件读取 `runningTasks.length`，未定义变量直接抛
+  `ReferenceError`；`renderIcon()` 在清空容器的下一行就抛错，于是 `<img>` 根本没被创建，
+  悬浮窗变成空透明窗口。
+- **修复**：轮询脚本改用 `runningCount()` 自适应两代命名（`runningTaskCount` 数字 /
+  `runningTasks.length` 数组 / 都没有则 0）；`getTraebaoSrc()` 整体加 `try/catch`，
+  官方变量或结构再变化时回落官方素材，宠物至少不会消失。
+- 版本号升至 2.1.3（安装器 / 构建脚本 / 发布脚本 / 文档）。
+
 ## [v2.1.2] - 2026-12-01
 
 ### 适配 Trae 3.4.28：修复"宠物卡在一个画面、不切换形态"

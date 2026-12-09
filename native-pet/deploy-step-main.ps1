@@ -76,7 +76,7 @@ $pollMarkEnd   = '<!--CLAWD-PET-POLL-END-->'
 $pollScript = @'
 <!--CLAWD-PET-POLL-START-->
 <script>
-/* ClawdPet v2.1: Hooks 六态轮询 + 模式开关（deploy-step-main.ps1 注入，勿手改） */
+/* ClawdPet v2.1.3: Hooks 六态轮询 + 模式开关（deploy-step-main.ps1 注入，勿手改） */
 (function () {
   var STATE_URL = 'http://127.0.0.1:27416/state';
   var STALE_MS = 25000;
@@ -90,15 +90,34 @@ $pollScript = @'
     return m ? m[1] : '';
   }
 
+  function isVoiceActive() {
+    return (typeof voiceActive !== 'undefined') && voiceActive === true;
+  }
+
+  // Trae 3.4.30 把 runningTasks 改名 runningTaskCount；兼容两代命名，
+  // 避免未定义变量抛异常导致悬浮窗内容被清空（宠物"消失"）。
+  function runningCount() {
+    if (typeof runningTaskCount === 'number') return runningTaskCount;
+    if (typeof runningTasks !== 'undefined' && runningTasks && typeof runningTasks.length === 'number') return runningTasks.length;
+    return 0;
+  }
+
   getTraebaoSrc = function () {
-    if ((isHovering || isDragging) && runningTasks.length === 0 && currentHoverPath) return currentHoverPath;
-    if (hookState && currentIconName === 'traebao') {
-      var extra = EXTRA[hookState.state];
+    try {
+      // 悬停/拖拽（无任务）优先用官方 hover 素材
+      if ((isHovering || isDragging) && runningCount() === 0 && currentHoverPath) return currentHoverPath;
+      if (currentIconName !== 'traebao') return origGetTraebaoSrc();
+      // 语音态 / 有任务时保留官方素材（busy、super-busy、voice 本身都是动画 webp）
+      if (isVoiceActive() || runningCount() > 0) return origGetTraebaoSrc();
       var dir = stateDir();
-      if (extra && dir) return dir + extra;
-      return currentStaticPath; // 未知状态
+      if (!dir) return origGetTraebaoSrc();
+      // 状态过期或未知时也走 idle 动画（default.webp），不再回落单帧静态图
+      var extra = (hookState && EXTRA[hookState.state]) || EXTRA.idle;
+      return dir + extra;
+    } catch (e) {
+      // 任何官方变量/结构变化都回落到官方素材，宠物至少不会消失
+      return origGetTraebaoSrc();
     }
-    return origGetTraebaoSrc();
   };
 
   var lastState = null;
@@ -109,7 +128,7 @@ $pollScript = @'
         var next = null;
         if (j && j.mode !== 'official' && typeof j.state === 'string' && j.ts) {
           var age = Date.now() - j.ts;
-          // notification（模型提问、等待用户回答）常驻；其余状态 25s 过期回落官方逻辑
+          // notification（模型提问、等待用户回答）常驻；其余状态 25s 过期按 idle 处理
           if (j.state === 'notification' || age < STALE_MS) next = j;
         }
         hookState = next;
@@ -117,6 +136,15 @@ $pollScript = @'
         if (s !== lastState) {
           lastState = s;
           if (currentIconName === 'traebao') updateTraebaoSrc();
+          return;
+        }
+        // 状态名没变时，若 img 被官方逻辑改回静态图，强制校正回动画（仅在不影响官方态时）
+        if (currentIconName === 'traebao' && !isVoiceActive() && runningCount() === 0) {
+          var img = btnContent.querySelector('img');
+          if (img && !img.hidden) {
+            var want = getTraebaoSrc();
+            if (img.getAttribute('src') !== want) updateTraebaoSrc();
+          }
         }
       })
       .catch(function () {

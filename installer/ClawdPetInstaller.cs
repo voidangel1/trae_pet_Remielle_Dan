@@ -1,4 +1,4 @@
-// ClawdPetInstaller.cs — Remielle 桌宠 v2.1.2 安装器（WinForms，csc 编译，零依赖）
+// ClawdPetInstaller.cs — Remielle 桌宠 v2.1.3 安装器（WinForms，csc 编译，零依赖）
 //
 // 功能：
 //   完整安装：原生六态（Trae Hooks 驱动）+ 官方四态可切换 + 扩展 + hooks.json
@@ -25,6 +25,11 @@
 //         （表现为"打开 Trae 后宠物卡在一个画面"）；状态名不变但图片被官方
 //         逻辑改回静态图时自动校正。轮询脚本改为整块替换，修复此前"已存在
 //         就跳过"导致修复装不进去的问题。
+//
+// v2.1.3：适配 Trae 3.4.30。官方把 runningTasks 改名 runningTaskCount，
+//         轮询脚本引用旧变量会抛 ReferenceError，悬浮窗内容被清空
+//         （窗口还在但宠物"消失"）。改为两代命名自适应，并给 getTraebaoSrc
+//         加 try/catch 回落官方素材，官方再改名宠物也不会消失。
 //
 // 构建见 build-installer.ps1（csc /resource 嵌入）。
 using System;
@@ -125,7 +130,7 @@ namespace ClawdPetInstaller
 
         public MainForm()
         {
-            Text = "ClawdPet v2.1.2 安装器（Remielle × Trae）";
+            Text = "ClawdPet v2.1.3 安装器（Remielle × Trae）";
             Font = new Font("Microsoft YaHei UI", 9F);
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(620, 460);
@@ -666,7 +671,7 @@ namespace ClawdPetInstaller
         static void DownloadFile(string url, string dst, Action<string> log)
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent = "ClawdPetInstaller/2.1.2";
+            req.UserAgent = "ClawdPetInstaller/2.1.3";
             req.AllowAutoRedirect = true;
             req.Timeout = 30000;
             req.ReadWriteTimeout = 60000;
